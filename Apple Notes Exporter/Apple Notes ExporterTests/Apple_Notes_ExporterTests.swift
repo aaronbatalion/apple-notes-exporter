@@ -324,6 +324,11 @@ final class UTIClassificationTests: XCTestCase {
         XCTAssertEqual(ane_classify_uti("com.apple.paper.doc.pdf"), ANE_UTI_SCAN)
     }
 
+    func testAudioUTIClassification() {
+        XCTAssertEqual(ane_classify_uti("com.apple.m4a-audio"), ANE_UTI_AUDIO)
+        XCTAssertEqual(ane_classify_uti("public.mp3"), ANE_UTI_AUDIO)
+    }
+
     func testUnknownUTIClassification() {
         XCTAssertEqual(ane_classify_uti("com.example.unknown"), ANE_UTI_UNKNOWN)
     }
@@ -452,6 +457,74 @@ final class AttachmentFetchTests: XCTestCase {
 
         let result = ane_fetch_attachment(db, uuid, testData.accountID)
         XCTAssertNil(result, "Attachment with no data on disk should return nil")
+    }
+
+    // MARK: - Audio attachment tests
+
+    /// Audio attachment with ZMEDIA NULL but file under attachment UUID should resolve
+    func testAudioAttachmentWithNoMediaPKFallsBackToAttachmentUUID() throws {
+        let uuid = UUID().uuidString
+        let audioData = "fake m4a audio data".data(using: .utf8)!
+
+        // Insert attachment with NO ZMEDIA (media_pk = nil)
+        try fixture.addAttachment(
+            pk: 420,
+            uuid: uuid,
+            typeUTI: "com.apple.m4a-audio",
+            notePK: testData.notePK,
+            filename: "Recording.m4a"
+        )
+
+        // Create file under Media/{attachment_uuid}/Recording.m4a
+        let mediaDir = "\(fixture.containerPath)/Accounts/\(testData.accountID)/Media/\(uuid)"
+        try FileManager.default.createDirectory(atPath: mediaDir, withIntermediateDirectories: true)
+        try audioData.write(to: URL(fileURLWithPath: "\(mediaDir)/Recording.m4a"))
+
+        guard let db = fixture.openANE() else {
+            XCTFail("Failed to open fixture database with ane_open")
+            return
+        }
+        defer { ane_close(db) }
+
+        let result = ane_fetch_attachment(db, uuid, testData.accountID)
+        XCTAssertNotNil(result, "Audio with ZMEDIA=NULL should resolve via attachment UUID fallback")
+        if let result = result {
+            let data = Data(bytes: result.pointee.data, count: result.pointee.len)
+            XCTAssertEqual(data, audioData)
+            ane_free_attachment_data(result)
+        }
+    }
+
+    /// Audio attachment with ZMEDIA set should resolve normally
+    func testAudioAttachmentWithMediaPK() throws {
+        let uuid = UUID().uuidString
+        let mediaUUID = UUID().uuidString
+        let audioData = "fake m4a audio with media".data(using: .utf8)!
+        let mediaPK: Int64 = 520
+
+        try fixture.addAttachment(
+            pk: 421,
+            uuid: uuid,
+            typeUTI: "com.apple.m4a-audio",
+            notePK: testData.notePK,
+            mediaPK: mediaPK,
+            filename: "Recording.m4a",
+            fallbackPDFAccountID: testData.accountID,
+            mediaFile: (data: audioData, filename: "Recording.m4a", mediaUUID: mediaUUID)
+        )
+
+        guard let db = fixture.openANE() else {
+            XCTFail("Failed to open fixture database with ane_open")
+            return
+        }
+        defer { ane_close(db) }
+
+        let result = ane_fetch_attachment(db, uuid, testData.accountID)
+        XCTAssertNotNil(result, "Audio with ZMEDIA should resolve via media file")
+        if let result = result {
+            XCTAssertGreaterThan(result.pointee.len, 0)
+            ane_free_attachment_data(result)
+        }
     }
 
     // MARK: - Scan attachment tests
@@ -671,6 +744,39 @@ final class HTMLAttachmentProcessorTests: XCTestCase {
 
         XCTAssertTrue(result.contains("🎬"), "Video should render with movie icon")
         XCTAssertTrue(result.contains("clip.mov"), "Should show filename")
+    }
+
+    // MARK: - Audio attachment HTML tests
+
+    func testAudioAttachmentRendersAsAudioCard() throws {
+        guard let rawDB = fixture.openRawDB() else {
+            XCTFail("Failed to open fixture DB")
+            return
+        }
+        defer { sqlite3_close(rawDB) }
+
+        let processor = HTMLAttachmentProcessor(database: rawDB)
+        let attachment = NotesAttachment(
+            id: "audio-uuid-789",
+            typeUTI: "com.apple.m4a-audio",
+            filename: "Recording.m4a"
+        )
+
+        let html = """
+        <span data-attachment-id="audio-uuid-789" data-attachment-type="com.apple.m4a-audio">\u{FFFC}</span>
+        """
+
+        let result = processor.processHTML(
+            html: html,
+            attachments: [attachment],
+            attachmentPaths: ["audio-uuid-789": "attachments/Recording.m4a"],
+            embedImages: false,
+            linkEmbeddedImages: false
+        )
+
+        XCTAssertTrue(result.contains("🎵"), "Audio should render with music icon")
+        XCTAssertTrue(result.contains("Recording.m4a"), "Should show filename")
+        XCTAssertTrue(result.contains("href="), "Should have a link")
     }
 
     // MARK: - Scan attachment HTML tests

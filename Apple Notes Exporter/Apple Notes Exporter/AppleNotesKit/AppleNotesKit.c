@@ -2145,6 +2145,14 @@ ane_attachment_data *ane_fetch_attachment(ane_db *db,
             free(media_uuid);
             free(media_filename);
         }
+        /* Step 9b: ZMEDIA is NULL -- try using attachment's own UUID
+         * as the media directory key. Some attachment types (e.g.
+         * com.apple.m4a-audio) store files under Media/{att_uuid}/
+         * without a separate media row. */
+        if (!result && att_filename) {
+            result = _fetch_media_file(db, identifier, att_filename,
+                effective_acct);
+        }
         break;
     }
 
