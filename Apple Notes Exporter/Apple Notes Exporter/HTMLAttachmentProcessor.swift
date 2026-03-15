@@ -172,8 +172,9 @@ class HTMLAttachmentProcessor {
             return generateURLCardHTML(uuid: uuid)
         }
 
-        // Check if this is a PDF
-        if attachment.typeUTI == "com.adobe.pdf" || attachment.typeUTI == "public.pdf" {
+        // Check if this is a PDF or scanned document
+        if attachment.typeUTI == "com.adobe.pdf" || attachment.typeUTI == "public.pdf" ||
+           attachment.typeUTI == "com.apple.paper.doc.scan" || attachment.typeUTI == "com.apple.paper.doc.pdf" {
             return generatePDFLinkHTML(attachment: attachment, relativePath: relativePath)
         }
 

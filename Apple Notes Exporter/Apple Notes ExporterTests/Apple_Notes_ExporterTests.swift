@@ -319,6 +319,11 @@ final class UTIClassificationTests: XCTestCase {
         XCTAssertEqual(ane_classify_uti("public.url"), ANE_UTI_URL)
     }
 
+    func testScanUTIClassification() {
+        XCTAssertEqual(ane_classify_uti("com.apple.paper.doc.scan"), ANE_UTI_SCAN)
+        XCTAssertEqual(ane_classify_uti("com.apple.paper.doc.pdf"), ANE_UTI_SCAN)
+    }
+
     func testUnknownUTIClassification() {
         XCTAssertEqual(ane_classify_uti("com.example.unknown"), ANE_UTI_UNKNOWN)
     }
@@ -448,6 +453,118 @@ final class AttachmentFetchTests: XCTestCase {
         let result = ane_fetch_attachment(db, uuid, testData.accountID)
         XCTAssertNil(result, "Attachment with no data on disk should return nil")
     }
+
+    // MARK: - Scan attachment tests
+
+    /// Scan attachment with a FallbackPDF on disk should resolve
+    func testScanAttachmentWithFallbackPDF() throws {
+        let uuid = UUID().uuidString
+        let pdfData = "%PDF-1.4 test scan pdf content".data(using: .utf8)!
+
+        try fixture.addAttachment(
+            pk: 410,
+            uuid: uuid,
+            typeUTI: "com.apple.paper.doc.scan",
+            notePK: testData.notePK,
+            fallbackPDF: pdfData,
+            fallbackPDFAccountID: testData.accountID
+        )
+
+        guard let db = fixture.openANE() else {
+            XCTFail("Failed to open fixture database with ane_open")
+            return
+        }
+        defer { ane_close(db) }
+
+        let result = ane_fetch_attachment(db, uuid, testData.accountID)
+        XCTAssertNotNil(result, "Scan attachment with FallbackPDF should resolve")
+        if let result = result {
+            let data = Data(bytes: result.pointee.data, count: result.pointee.len)
+            XCTAssertEqual(data, pdfData)
+            ane_free_attachment_data(result)
+        }
+    }
+
+    /// Scan attachment WITHOUT FallbackPDF but WITH media file should fallback to media
+    func testScanAttachmentFallsBackToMedia() throws {
+        let uuid = UUID().uuidString
+        let mediaUUID = UUID().uuidString
+        let mediaData = "fake scan image data".data(using: .utf8)!
+        let mediaPK: Int64 = 510
+
+        try fixture.addAttachment(
+            pk: 411,
+            uuid: uuid,
+            typeUTI: "com.apple.paper.doc.scan",
+            notePK: testData.notePK,
+            mediaPK: mediaPK,
+            fallbackPDFAccountID: testData.accountID,
+            mediaFile: (data: mediaData, filename: "scan_page.jpg", mediaUUID: mediaUUID)
+        )
+
+        guard let db = fixture.openANE() else {
+            XCTFail("Failed to open fixture database with ane_open")
+            return
+        }
+        defer { ane_close(db) }
+
+        let result = ane_fetch_attachment(db, uuid, testData.accountID)
+        XCTAssertNotNil(result, "Scan attachment should fallback to media file when no FallbackPDF exists")
+        if let result = result {
+            XCTAssertGreaterThan(result.pointee.len, 0)
+            ane_free_attachment_data(result)
+        }
+    }
+
+    /// Scan attachment with NO FallbackPDF and NO media should return nil
+    func testScanAttachmentWithNoDataReturnsNil() throws {
+        let uuid = UUID().uuidString
+
+        try fixture.addAttachment(
+            pk: 412,
+            uuid: uuid,
+            typeUTI: "com.apple.paper.doc.scan",
+            notePK: testData.notePK
+        )
+
+        guard let db = fixture.openANE() else {
+            XCTFail("Failed to open fixture database with ane_open")
+            return
+        }
+        defer { ane_close(db) }
+
+        let result = ane_fetch_attachment(db, uuid, testData.accountID)
+        XCTAssertNil(result, "Scan attachment with no data should return nil")
+    }
+
+    /// com.apple.paper.doc.pdf should also work (same ANE_UTI_SCAN path)
+    func testPaperDocPDFAttachment() throws {
+        let uuid = UUID().uuidString
+        let pdfData = "%PDF-1.4 paper doc pdf".data(using: .utf8)!
+
+        try fixture.addAttachment(
+            pk: 413,
+            uuid: uuid,
+            typeUTI: "com.apple.paper.doc.pdf",
+            notePK: testData.notePK,
+            fallbackPDF: pdfData,
+            fallbackPDFAccountID: testData.accountID
+        )
+
+        guard let db = fixture.openANE() else {
+            XCTFail("Failed to open fixture database with ane_open")
+            return
+        }
+        defer { ane_close(db) }
+
+        let result = ane_fetch_attachment(db, uuid, testData.accountID)
+        XCTAssertNotNil(result, "com.apple.paper.doc.pdf should resolve via FallbackPDF")
+        if let result = result {
+            let data = Data(bytes: result.pointee.data, count: result.pointee.len)
+            XCTAssertEqual(data, pdfData)
+            ane_free_attachment_data(result)
+        }
+    }
 }
 
 // MARK: - HTML Attachment Processor Tests
@@ -554,5 +671,71 @@ final class HTMLAttachmentProcessorTests: XCTestCase {
 
         XCTAssertTrue(result.contains("🎬"), "Video should render with movie icon")
         XCTAssertTrue(result.contains("clip.mov"), "Should show filename")
+    }
+
+    // MARK: - Scan attachment HTML tests
+
+    func testScanAttachmentRendersAsPDFCard() throws {
+        guard let rawDB = fixture.openRawDB() else {
+            XCTFail("Failed to open fixture DB")
+            return
+        }
+        defer { sqlite3_close(rawDB) }
+
+        let processor = HTMLAttachmentProcessor(database: rawDB)
+        let attachment = NotesAttachment(
+            id: "scan-uuid-123",
+            typeUTI: "com.apple.paper.doc.scan",
+            filename: "Scanned Document.pdf"
+        )
+
+        let html = """
+        <p>Some text</p>
+        <span data-attachment-id="scan-uuid-123" data-attachment-type="com.apple.paper.doc.scan">\u{FFFC}</span>
+        <p>More text</p>
+        """
+
+        let result = processor.processHTML(
+            html: html,
+            attachments: [attachment],
+            attachmentPaths: ["scan-uuid-123": "attachments/Scanned Document.pdf"],
+            embedImages: false,
+            linkEmbeddedImages: false
+        )
+
+        XCTAssertTrue(result.contains("📄"), "Scan should render with PDF icon")
+        XCTAssertTrue(result.contains("Scanned Document.pdf"), "Scan should show filename")
+        XCTAssertTrue(result.contains("href="), "Scan should have a link")
+        XCTAssertFalse(result.contains("[Attachment:"), "Should not fall through to placeholder")
+    }
+
+    func testPaperDocPDFRendersAsPDFCard() throws {
+        guard let rawDB = fixture.openRawDB() else {
+            XCTFail("Failed to open fixture DB")
+            return
+        }
+        defer { sqlite3_close(rawDB) }
+
+        let processor = HTMLAttachmentProcessor(database: rawDB)
+        let attachment = NotesAttachment(
+            id: "pdf-uuid-456",
+            typeUTI: "com.apple.paper.doc.pdf",
+            filename: "Document.pdf"
+        )
+
+        let html = """
+        <span data-attachment-id="pdf-uuid-456" data-attachment-type="com.apple.paper.doc.pdf">\u{FFFC}</span>
+        """
+
+        let result = processor.processHTML(
+            html: html,
+            attachments: [attachment],
+            attachmentPaths: ["pdf-uuid-456": "attachments/Document.pdf"],
+            embedImages: false,
+            linkEmbeddedImages: false
+        )
+
+        XCTAssertTrue(result.contains("📄"), "Paper doc PDF should render with PDF icon")
+        XCTAssertFalse(result.contains("[Attachment:"), "Should not fall through to placeholder")
     }
 }

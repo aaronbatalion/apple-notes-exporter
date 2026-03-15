@@ -2094,8 +2094,25 @@ ane_attachment_data *ane_fetch_attachment(ane_db *db,
         break;
 
     case ANE_UTI_SCAN:
-        /* Step 5: Scan -> fallback PDF */
+        /* Step 5: Scan -> fallback PDF, then media file fallback */
         result = ane_fetch_fallback_pdf(db, identifier, effective_acct);
+        if (!result && media_pk >= 0) {
+            char *media_uuid = ane_get_identifier_for_pk(db, media_pk);
+            sqlite3_stmt *media_stmt = db->stmts[STMT_MEDIA];
+            char *media_filename = NULL;
+            if (media_stmt) {
+                sqlite3_reset(media_stmt);
+                sqlite3_bind_int64(media_stmt, 1, media_pk);
+                if (sqlite3_step(media_stmt) == SQLITE_ROW) {
+                    media_filename = _strdup_col(media_stmt, 0);
+                }
+            }
+            result = _fetch_media_file(db, media_uuid,
+                media_filename ? media_filename : att_filename,
+                effective_acct);
+            free(media_uuid);
+            free(media_filename);
+        }
         break;
 
     case ANE_UTI_GALLERY:
